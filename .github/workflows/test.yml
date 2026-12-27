@@ -1,0 +1,27 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install pytest "mcp>=1.10,<2"
+      # The connector test runs against the interface it promises to follow.
+      - run: git clone --depth 1 https://github.com/indigokarasu/chronicle-agent-context-and-memory.git "$RUNNER_TEMP/chronicle"
+      - run: python -m pytest -q scripts
+        env:
+          CHRONICLE_REPO: ${{ runner.temp }}/chronicle
