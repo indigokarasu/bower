@@ -71,9 +71,16 @@ Options:
                    to fail a run.
   -h, --help       Show this help and exit 0. Never touches Google Drive.
 
+Each pass reads new files first. Then it reads again, until the budget is used up,
+the files whose text was cut at a lower limit than today's and the files that
+changed in Drive after they were read. The text a file has stays until the new
+one is there.
+
 Environment:
   BOWER_HOME             One folder for all of Bower's files (see bower_paths.py).
   BOWER_CONTENT_BUDGET   Default --budget in seconds (default 1800).
+  BOWER_MAX_CHARS        How much of one file's text to keep (default 250000
+                         characters, about 100 pages).
 
 Exit codes:
   0  success (including --dry-run and --self-test)
@@ -118,7 +125,8 @@ NATIVE = {
     "Form": None,          # structure, not prose
 }
 MAX_BYTES = 25 * 1024 * 1024     # skip absurd files rather than stall a run
-MAX_CHARS = 40000                # store a generous head; embedding caps far lower
+MAX_CHARS = int(os.environ.get("BOWER_MAX_CHARS") or 250000)   # of one file
+ONCE = 40000                     # the limit before BOWER_MAX_CHARS: a text of just this length was cut there
 OCR_MAX_PAGES = 15               # tesseract cost is linear in pages; this bounds
                                   # worst-case run time on multi-hundred-page scans
 STEAL_PROBE_INTERVAL = 60.0      # seconds between hypervisor-throttle checks;
@@ -134,16 +142,52 @@ def ensure(db):
         status TEXT,
         extracted_at TEXT)""")
     db.execute("CREATE INDEX IF NOT EXISTS idx_dc_status ON document_content(status)")
+    # files that were longer than the limit, and that limit: a higher one reads them again
+    db.execute("CREATE TABLE IF NOT EXISTS cut (file_id TEXT PRIMARY KEY, at INTEGER)")
     db.commit()
 
 
-def clean(t):
+def tidy(t):
     if not t:
         return ""
-    t = t.replace("", "")
+    t = t.replace("\x00", "")
     t = re.sub(r"[ \t]+", " ", t)
     t = re.sub(r"\n{3,}", "\n\n", t)
-    return t.strip()[:MAX_CHARS]
+    return t.strip()
+
+
+def had(dst, fid):
+    """Does this file have a text already?"""
+    r = dst.execute("SELECT length(content) FROM document_content WHERE file_id=?", (fid,)).fetchone()
+    return bool(r and r[0])
+
+
+def save(dst, fid, text, status, now, final=False):
+    """Keep what a file said, up to MAX_CHARS, and note whether there was more.
+
+    A file that had a text keeps it when this reading gave none. A scan is marked for the OCR pass again, a
+    file that is too large (or any, in the OCR pass: `final`) is left alone until it changes, and after any
+    other failure the next run tries again.
+    """
+    if not text and status != "empty" and had(dst, fid):
+        if status == "scanned":
+            dst.execute("UPDATE document_content SET status='scanned', extracted_at=? WHERE file_id=?", (now, fid))
+        elif final or status == "toolarge":
+            dst.execute("INSERT OR REPLACE INTO cut SELECT file_id, ? FROM document_content "
+                        "WHERE file_id=? AND (chars=? OR file_id IN (SELECT file_id FROM cut))", (MAX_CHARS, fid, ONCE))
+            dst.execute("UPDATE document_content SET extracted_at=?, status=CASE status WHEN 'scanned' THEN 'ocr' ELSE status END "
+                        "WHERE file_id=?", (now, fid))
+        return
+    longer = len(text) > MAX_CHARS
+    if longer:                                        # the cut doesn't go through a number
+        text = text[:MAX_CHARS]
+        text = text[:-200] + re.sub(r"\d[\d\W_]{0,60}\Z", "", text[-200:])
+    dst.execute("INSERT OR REPLACE INTO document_content"
+                "(file_id, content, chars, status, extracted_at) VALUES(?,?,?,?,?)",
+                (fid, text, len(text), status, now))
+    dst.execute("DELETE FROM cut WHERE file_id=?", (fid,))
+    if longer:
+        dst.execute("INSERT INTO cut VALUES(?,?)", (fid, MAX_CHARS))
 
 
 def export_native(svc, file_id, mime_out):
@@ -314,8 +358,46 @@ def pending(dst, kinds, limit):
     return out[:limit] if limit else out
 
 
+def was_cut(dst):
+    """Files cut at a lower limit than today's, whichever version of Bower cut them."""
+    ensure(dst)
+    return {r[0] for r in dst.execute(
+        "SELECT d.file_id FROM document_content d LEFT JOIN cut c ON c.file_id = d.file_id "
+        "WHERE coalesce(c.at, CASE WHEN d.chars = ? THEN d.chars END) < ?", (ONCE, MAX_CHARS))}
+
+
+def again(dst, kinds, limit):
+    """Files to read a second time: first those that were cut, then those that changed after they were read.
+
+    A list from before `modified_at` can't say what changed. drive.db has only the day of a change, so a file
+    that was read on that same day is read once more. Scans that were cut are the OCR pass's.
+    """
+    src = sqlite3.connect("file:%s?mode=ro" % DRIVE_DB, uri=True)
+    src.row_factory = sqlite3.Row
+    dated = "modified_at" in {r[1] for r in src.execute("PRAGMA table_info(documents)")}
+    rows = src.execute("SELECT file_id, name, kind, %s AS day FROM documents WHERE kind IN (%s)"
+                       % ("modified_at" if dated else "''", ",".join("?" * len(kinds))), list(kinds)).fetchall()
+    src.close()
+    short, may = was_cut(dst), allowed_ids()
+    read = {r[0]: (r[1] or "", r[2] or "")
+            for r in dst.execute("SELECT file_id, extracted_at, status FROM document_content")}
+    cut, changed = [], []
+    for r in rows:
+        fid = r["file_id"]
+        if fid not in read or (may is not None and fid not in may):
+            continue
+        at, status = read[fid]
+        if at and (r["day"] or "")[:10] >= at[:10]:
+            changed.append(r)
+        elif fid in short and status != "ocr":
+            cut.append(r)
+    out = cut + changed
+    return out[:limit] if limit is not None else out
+
+
 def ocr_pending(dst, limit):
-    """Rows the text pass marked `scanned` -- no text layer, never OCR'd.
+    """Rows the text pass marked `scanned`: no text layer, never OCR'd, or
+    changed since. After them, scans whose text was cut at a lower limit.
 
     Re-running --ocr after a budget cutoff resumes for free: a row's status
     flips to `ocr`/`ocr_empty`/`failed:...` as soon as it is processed, so it
@@ -325,6 +407,9 @@ def ocr_pending(dst, limit):
     """
     rows = [r[0] for r in dst.execute(
         "SELECT file_id FROM document_content WHERE status='scanned' ORDER BY file_id")]
+    short = was_cut(dst)
+    rows += [r[0] for r in dst.execute(
+        "SELECT file_id FROM document_content WHERE status='ocr' ORDER BY file_id") if r[0] in short]
     may = allowed_ids()
     rows = rows if may is None else [r for r in rows if r in may]
     return rows[:limit] if limit else rows
@@ -334,7 +419,9 @@ def run(phase, kinds, limit, budget, dry_run=False):
     dst = sqlite3.connect(CONTENT_DB, timeout=60)
     ensure(dst)
     todo = pending(dst, kinds, limit)
-    print("== %s: %d files pending" % (phase, len(todo)))
+    new = len(todo)
+    todo += again(dst, kinds, limit - new if limit else None)
+    print("== %s: %d files pending, %d to read again" % (phase, new, len(todo) - new))
     if dry_run:
         for r in todo[:3]:
             print("  candidate: %s  %s" % (r["file_id"], r["name"]))
@@ -370,12 +457,10 @@ def run(phase, kinds, limit, budget, dry_run=False):
                 status = "unsupported"
         except Exception as exc:                       # noqa: BLE001
             status = "failed:%s" % type(exc).__name__
-        text = clean(text)
+        text = tidy(text)
         if status == "ok" and not text:
             status = "empty"
-        dst.execute("INSERT OR REPLACE INTO document_content"
-                    "(file_id, content, chars, status, extracted_at) VALUES(?,?,?,?,?)",
-                    (fid, text, len(text), status, now))
+        save(dst, fid, text, status, now)
         if status == "ok":
             done += 1
         elif status == "scanned":
@@ -435,12 +520,10 @@ def run_ocr(limit, budget, max_pages=OCR_MAX_PAGES, dry_run=False):
             text = pdf_to_text_ocr(svc, fid, max_pages)
         except Exception as exc:                       # noqa: BLE001
             status, text = "failed:%s" % type(exc).__name__, ""
-        text = clean(text)
+        text = tidy(text)
         if status == "ocr" and len(re.sub(r"\s", "", text or "")) < 40:
             status, text = "ocr_empty", ""
-        dst.execute("INSERT OR REPLACE INTO document_content"
-                    "(file_id, content, chars, status, extracted_at) VALUES(?,?,?,?,?)",
-                    (fid, text, len(text), status, now))
+        save(dst, fid, text, status, now, final=True)
         if status == "ocr":
             done += 1
         elif status == "ocr_empty":

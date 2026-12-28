@@ -140,6 +140,125 @@ def test_pending_resumes_regardless_of_prior_status(content_db, drive_db):
 
 
 # ---------------------------------------------------------------------------
+# Long files, and files that changed: read again, a few per run
+# ---------------------------------------------------------------------------
+
+LONG = "The kiln notes go on and on. " * 5000                  # 145,000 characters
+
+
+@pytest.fixture
+def old_home(content_db, tmp_path, monkeypatch):
+    """What an earlier version left: three texts cut at 40,000 characters, two whole ones and a scan."""
+    path = str(tmp_path / "list.db")
+    c = sqlite3.connect(path)
+    c.execute("CREATE TABLE documents (file_id TEXT, name TEXT, kind TEXT, folder TEXT, modified_at TEXT)")
+    c.executemany("INSERT INTO documents VALUES(?,?,?,'',?)", [
+        (i, i, k, day) for i, k, day in (("g1", "Google Doc", "2020-01-01"), ("g2", "Google Doc", "2020-01-01"), ("g3", "Google Doc", "2020-01-01"),
+                                         ("edited", "Google Doc", "2021-06-01"), ("same", "Google Doc", "2020-01-01"),
+                                         ("scan", "PDF", "2020-01-01"), ("new", "Google Doc", "2021-06-01"))])
+    c.commit()
+    c.close()
+    monkeypatch.setattr(bci, "DRIVE_DB", path)
+    c = sqlite3.connect(content_db)
+    c.execute("CREATE TABLE document_content (file_id TEXT PRIMARY KEY, content TEXT, chars INTEGER, status TEXT, extracted_at TEXT)")
+    c.executemany("INSERT INTO document_content VALUES(?,?,?,?,'2021-01-01T06:00:00Z')", [
+        (i, t, len(t), s) for i, t, s in (("g1", LONG[:40000], "ok"), ("g2", LONG[:40000], "ok"), ("g3", LONG[:40000], "ok"),
+                                          ("edited", "Old words", "ok"), ("same", "Short", "ok"), ("scan", LONG[:40000], "ocr"))])
+    c.commit()
+    c.close()
+    monkeypatch.setattr(bci, "get_service", lambda *a, **k: object())
+    monkeypatch.setattr(bci, "steal_now", lambda: None)
+    return content_db
+
+
+def _rows(path):
+    c = sqlite3.connect(path)
+    out = {r[0]: r[1:] for r in c.execute("SELECT file_id, content, chars, status FROM document_content")}
+    cut = dict(c.execute("SELECT file_id, at FROM cut"))
+    c.close()
+    return out, cut
+
+
+def test_cut_and_changed_files_are_read_again_over_several_runs(old_home, monkeypatch):
+    asked = []
+
+    def export(svc, fid, mime):
+        asked.append(fid)
+        if fid == "g2" and asked.count("g2") == 1:
+            raise RuntimeError("Drive did not answer")
+        return {"edited": "New words", "new": "Fresh"}.get(fid, LONG)
+    monkeypatch.setattr(bci, "export_native", export)
+    for _ in range(3):
+        bci.run("native", ["Google Doc"], limit=2, budget=60)
+    assert asked == ["new", "g1", "g2", "g3", "g2", "edited"]          # new ones, then the cut ones, then the changed one
+    rows, cut = _rows(old_home)
+    assert [rows[i][1] for i in ("g1", "g2", "g3")] == [len(LONG.strip())] * 3 and cut == {}
+    assert (rows["edited"][0], rows["same"][0], rows["scan"][1]) == ("New words", "Short", 40000)
+    asked.clear()
+    bci.run("native", ["Google Doc"], limit=None, budget=60)
+    assert asked == []                                                  # and then it is done
+
+
+def test_a_failed_second_reading_keeps_the_text(old_home, monkeypatch):
+    monkeypatch.setattr(bci, "export_native", lambda *a: 1 / 0)
+    bci.run("native", ["Google Doc"], limit=None, budget=60)
+    rows, _cut = _rows(old_home)
+    assert rows["g1"][1:] == (40000, "ok") and rows["edited"][0] == "Old words"
+    assert rows["new"][2] == "failed:ZeroDivisionError"
+
+
+def test_a_higher_limit_reads_cut_files_again(old_home, monkeypatch):
+    text = "x" * 990 + " 9044 1726 3358 " + LONG
+    asked = []
+    monkeypatch.setattr(bci, "export_native", lambda svc, fid, mime: asked.append(fid) or text)
+    monkeypatch.setattr(bci, "MAX_CHARS", 1000)
+    monkeypatch.setattr(bci, "ONCE", -1)
+    bci.run("native", ["Google Doc"], limit=1, budget=60)
+    rows, cut = _rows(old_home)
+    assert rows["new"][0] == "x" * 990 + " " and cut == {"new": 1000}   # not in the middle of the number
+    for limit, reads in ((1000, []), (100000, ["new"]), (100000, []), (200000, ["new"]), (200000, [])):
+        asked.clear()
+        monkeypatch.setattr(bci, "MAX_CHARS", limit)
+        bci.run("native", ["Google Doc"], limit=None, budget=60)
+        assert [i for i in asked if i == "new"] == reads, limit
+    assert _rows(old_home)[0]["new"][0] == text.strip()
+
+
+def test_a_cut_scan_is_the_ocr_passes(old_home, monkeypatch):
+    monkeypatch.setattr(bci, "download", lambda *a: 1 / 0)
+    bci.run("uploaded", ["PDF"], limit=None, budget=60)
+    assert _rows(old_home)[0]["scan"][1:] == (40000, "ocr")
+    calls = []
+    monkeypatch.setattr(bci, "pdf_to_text_ocr", lambda svc, fid, mp: calls.append(fid) or "")
+    bci.run_ocr(limit=None, budget=60)
+    bci.run_ocr(limit=None, budget=60)                                  # it gave nothing: it is not tried every day
+    rows, cut = _rows(old_home)
+    assert calls == ["scan"] and rows["scan"][1:] == (40000, "ocr") and cut == {"scan": bci.MAX_CHARS}
+    monkeypatch.setattr(bci, "MAX_CHARS", bci.MAX_CHARS + 1)
+    monkeypatch.setattr(bci, "pdf_to_text_ocr", lambda svc, fid, mp: LONG)
+    bci.run_ocr(limit=None, budget=60)
+    assert _rows(old_home)[0]["scan"][1] == len(LONG.strip())
+
+
+def test_a_changed_scan_goes_through_ocr_again(old_home, drive_db, monkeypatch):
+    c = sqlite3.connect(old_home)
+    c.execute("UPDATE document_content SET content='An old scan', chars=11 WHERE file_id='scan'")
+    c.commit()
+    c.close()
+    c = sqlite3.connect(drive_db)
+    c.executescript("DROP TABLE documents; CREATE TABLE documents (file_id TEXT, name TEXT, kind TEXT, modified_at TEXT);"
+                    "INSERT INTO documents VALUES('scan','scan','PDF','2021-02-02')")
+    c.close()
+    monkeypatch.setattr(bci, "download", lambda *a: b"%PDF")
+    monkeypatch.setattr(bci, "pdf_to_text", lambda blob: "")
+    bci.run("uploaded", ["PDF"], limit=None, budget=60)
+    assert _rows(old_home)[0]["scan"] == ("An old scan", 11, "scanned")  # still found until the new text is there
+    monkeypatch.setattr(bci, "pdf_to_text_ocr", lambda svc, fid, mp: "The new scan says that the deposit was returned in full.")
+    bci.run_ocr(limit=None, budget=60)
+    assert _rows(old_home)[0]["scan"][0].startswith("The new scan")
+
+
+# ---------------------------------------------------------------------------
 # Page rendering / joining, and the "a page failure marks that page" rule
 # ---------------------------------------------------------------------------
 

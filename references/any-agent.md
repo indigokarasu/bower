@@ -51,9 +51,11 @@ python3 scripts/bower_content_index.py --native --uploaded    # the text in Docs
 python3 scripts/bower_catalog.py              # joins that text into the list
 ```
 
-The second one needs `pdftotext` for PDFs (`apt install poppler-utils`, or `brew install poppler`). It stops after 30 minutes and carries on where it was the next time. Run the three daily to keep up.
+The second one needs `pdftotext` for PDFs (`apt install poppler-utils`, or `brew install poppler`). It stops after 30 minutes and carries on where it was the next time. Run the three daily to keep up: files that changed in Drive are read again.
 
-To leave folders out, with all they hold, set `BOWER_EXCLUDE_FOLDERS="Old backups,Photos"` before you run them. Those files are not listed, their text is not read, and no search finds them. Text that was read before you excluded a folder stays in `drive_content.db`, where no search looks.
+Bower keeps the first 250,000 characters of a file, about 100 pages. Set `BOWER_MAX_CHARS` for another limit. Files that were cut at a lower limit are read again by the next runs, after the new ones, and keep the text they have until then. It reads the first 15 pages of a scanned file.
+
+To leave folders out, with all they hold, set `BOWER_EXCLUDE_FOLDERS="Old backups,Photos"` before you run them. A path such as `House/Old bills` works too. Those files are not listed, their text is not read, and no search finds them. Text that was read before you excluded a folder stays in `drive_content.db`, where no search looks.
 
 ## 4. Search from the agent
 
@@ -88,10 +90,27 @@ Put a proxy with HTTPS in front of it, and give the agent `https://drive.example
 
 It has three tools: `drive_search`, `drive_read` and `drive_status`. None of them can change Drive.
 
-`BOWER_CONNECTOR_OPTIONS='{"exclude_folders": ["Taxes"]}'` keeps a folder from the agent without taking it out of Bower's own list.
+`BOWER_CONNECTOR_OPTIONS='{"exclude_folders": ["Taxes"]}'` keeps a folder from the agent without taking it out of Bower's own list. `"exclude_files": ["FILE_ID"]` does the same for single files. The folder or file is then gone from the search, from reading by id and from the full list. Bower refuses an option it doesn't know, so a misspelt one can't let something in.
+
+## If you have a passage index of your own
+
+Some setups keep the text of their files in a second database, cut into overlapping pieces, to search it by meaning. The connector can use it: name it with the option `index`, and Drive stays one source. The connector joins the pieces, takes the longer text of each file, and adds kinds of files that Bower doesn't list, such as Word and Excel. It only reads the pieces and makes no embeddings.
+
+The database needs two tables:
+
+| Table | Columns |
+|---|---|
+| `files` | `file_id`, `name`, `kind`, `folder`, `modified_at`, `web_link`, `chars` (length of the whole text) |
+| `chunks` | `file_id`, `idx` (0, 1, 2 and so on), `start_char` (where the piece begins), `text` |
+
+If the index cuts a text at a length other than 250,000 characters, write that in a table `meta(key, value)` under `max_chars`, so that `health` counts the cut files correctly.
+
+For the kinds of files it lists, the connector goes by `drive.db`: a PDF that is only in the index was deleted or excluded, and is not found. Folders and files that you leave out stay out here too, whichever of the two databases names the folder. While a folder is excluded, a file whose folder the index doesn't know is left out as well.
 
 ## With Chronicle, if you use it
 
-Bower works without [Chronicle](https://github.com/indigokarasu/chronicle-agent-context-and-memory), and Chronicle without Bower. If you have both, name `scripts/bower_connector.py` as a connector in Chronicle's settings, and one search covers your memories and your documents. Chronicle's `docs/connectors.md` shows the entry. The options are `db`, `content` and `exclude_folders`; without them it finds the files as above. The connector suggests no facts for memory.
+Bower works without [Chronicle](https://github.com/indigokarasu/chronicle-agent-context-and-memory), and Chronicle without Bower. If you have both, name `scripts/bower_connector.py` as a connector in Chronicle's settings, and one search covers your memories and your documents. Chronicle's `docs/connectors.md` shows the entry. The options are `db`, `content`, `index`, `exclude_folders` and `exclude_files`; without them it finds the files as above. The id of a record is the file's id in Drive.
+
+Chronicle searches the first 48 passages of a record unless its settings say otherwise, about 40,000 characters. Give this source `"passages": 600` to have long files searched to their end. The connector suggests that number itself, and Chronicle versions that read suggestions need no setting. A long sheet comes with the names of its columns repeated, so that a passage from row 900 still says what its numbers are. The connector suggests no facts for memory.
 
 To check it against Chronicle's shared test: `CHRONICLE_REPO=/path/to/chronicle python3 -m pytest scripts`.

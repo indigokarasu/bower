@@ -1,3 +1,24 @@
+## [1.7.0] - 2026-12-28
+
+### Added
+- Long files are searched to their end. `bower_content_index.py` keeps up to 250,000 characters of a file instead of 40,000 (`BOWER_MAX_CHARS`). It reads files that were cut before again, a few per run, and they keep their text until the longer one is there.
+- `bower_connector.py` can read a passage index you already have (option `index`). It joins the pieces into the whole text and adds kinds of files that Bower doesn't list, such as Word and Excel, so Drive is one source instead of two.
+- `exclude_files` leaves out single files, by id. Folders can be named by path, such as `House/Old bills`.
+- Long sheets repeat the names of their columns, so a passage from row 900 says what its numbers are.
+- `health` says how many files were cut, have no text or are left out, and from which day on there are documents. `describe` suggests to Chronicle how many passages to keep.
+
+### Changed
+- The connector refuses an option it doesn't know. It used to ignore a misspelt `exclude_folders`, and the folder was found.
+- The day of a document (`when`) is the day it last changed. It was the day it was created, so a document you still work on looked old. After a copy or sync that touched 100 files or more in a day, those keep the day they were created.
+- `exclude_folders` given as plain text (`"Old bills, Photos"`) counts. It was ignored before.
+
+### Fixed
+- Files that changed in Drive are read again. The text of a file used to stay as it was at the first reading.
+- A cut text, a search result and a part of a long document no longer begin or end inside a number.
+- A folder left out with `bower_catalog.py --exclude` stays out of the search when a passage index still has it.
+
+Record ids stay the same. The text of long sheets changes, so Chronicle embeds those again by itself. The first runs after the update take longer, because they also read what changed since the first reading.
+
 ## [1.6.1] - 2026-12-27
 
 ### Changed

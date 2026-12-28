@@ -42,7 +42,8 @@ def server(options, **settings):
         if r is None:
             raise ValueError("no document with that id")
         text, start = r["text"], max(0, start)
-        return {**r, "text": text[start:start + 20000], **({"next": start + 20000} if len(text) > start + 20000 else {})}
+        end = bower_connector.before_number(text, start + 20000)          # no part ends inside a number
+        return {**r, "text": text[start:end], **({"next": end} if len(text) > end else {})}
 
     @app.tool(annotations=reads)
     def drive_status() -> dict:

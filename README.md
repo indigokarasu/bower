@@ -25,7 +25,7 @@ python3 scripts/bower_connector.py search '{"query": "lease renewal"}'
 
 ## What it reads, keeps and sends
 
-Bower reads the names and the text of your Drive files and keeps a copy on your computer to search in. Folders you name in `BOWER_EXCLUDE_FOLDERS` are left out. It moves and renames only what you approve, schedules nothing unless you say so, and never deletes.
+Bower reads the names and the text of your Drive files, long ones up to 250,000 characters, and keeps a copy on your computer to search in. Folders you name in `BOWER_EXCLUDE_FOLDERS` are left out. It moves and renames only what you approve, schedules nothing unless you say so, and never deletes.
 
 One optional script, `bower_describe.py`, sends the first 4,000 characters of each document to a language model of your choice, to write a description for files that have none. The search and the scans don't need it. If you also have the `jeveer` skill, the analysis sends it folder names and a few file names.
 

@@ -16,7 +16,7 @@ includes:
 - scripts/**
 metadata:
   author: Indigo Karasu (indigokarasu)
-  version: "1.6.1"
+  version: "1.7.0"
   hermes:
     category: utilities
     tags:
@@ -45,6 +45,10 @@ metadata:
       description: "Comma-separated folder names whose files are not listed, read or
         found, with all they hold"
       default: ""
+    - key: BOWER_MAX_CHARS
+      description: "How many characters to keep of one file's text; files cut at a
+        lower limit are read again by the next runs"
+      default: "250000"
     - key: BOWER_GOOGLE_CREDENTIALS
       description: "A Google sign-in file, when there is no Hermes sign-in helper"
       default: ""
@@ -316,13 +320,13 @@ Every bundled script accepts `--help` (exit 0) and prints its own usage. Run
 |--------|---------|-------|
 | `bower_light_triage.py` | Turn a light scan into a disorganization report | Read-only. The normal cron deliverable. Has `--json` |
 | `bower_analyze.py` | `bower.analyze` over the canonical data dir | Usable but stale; prefer it over `bower_full_scan.py` |
-| `bower_content_index.py` | Extract document *content* into `drive_content.db` | `--native` / `--uploaded` / `--ocr` passes; `--dry-run`, `--self-test`. Its `--help` guard exits before any import or Drive call, so probing it is safe |
+| `bower_content_index.py` | Extract document *content* into `drive_content.db` | `--native` / `--uploaded` / `--ocr` passes; `--dry-run`, `--self-test`. Reads changed and cut files again. Its `--help` guard exits before any import or Drive call, so probing it is safe |
 | `bower_describe.py` | Fill in empty file descriptions | Sends file text to a language model: ask first. Has `--dry-run` (which also sends it) and `--undo` |
 | `bower_read_contents.py` | Read + summarize a folder's contents for deep scan | Bounded per run |
 | `bower_resume_scan.py` | Resume an interrupted deep scan from `scans/` | Source of truth is the `scans/` dir, not a cursor |
 | `bower_full_scan.py` | Bundled full deep scan | **Unsafe on a very large Drive** — times out and uses a hardcoded-credential path that triggers `invalid_grant`. Use the sampled script in `commons/data/ocas-bower/` instead |
 | `bower_catalog.py` | List the documents in Drive into `drive.db` | Reads Drive, changes nothing. `--shared`, `--exclude FOLDER` |
-| `bower_connector.py` | Search and read those documents, as JSON | Read-only, no Google sign-in, standard library only |
+| `bower_connector.py` | Search and read those documents, as JSON | Read-only, no Google sign-in, standard library only. Can use a passage index (`index`) and leave out folders and files |
 | `bower_mcp.py` | The same search and read as an MCP server | For agents that cannot run a command. Needs the `mcp` package |
 | `bower_mem_ingest.py` | Bower → Chronicle candidate extraction | Only when the user asks for it. Writes candidates with provenance to a file for review; never file counts or direct database writes |
 | `test_bower_any_agent.py` | Tests for the list, search and MCP server | Made-up documents; network-free |

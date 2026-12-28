@@ -9,7 +9,7 @@ also be set on its own:
     BOWER_CONTENT_DB    drive_content.db, the text of those files
     BOWER_GOOGLE_CREDENTIALS   a Google sign-in file (see bower_google.py)
 
-BOWER_EXCLUDE_FOLDERS names folders to leave alone, with all they hold, as a comma-separated
+BOWER_EXCLUDE_FOLDERS names folders, or paths such as Home/Leases, to leave alone, with all they hold, as a comma-separated
 list: their files are not listed, their text is not read, and no search finds them.
 """
 import os
@@ -65,8 +65,10 @@ def excluded_folders() -> list:
 
 
 def left_out(path, names) -> bool:
-    """Is one of these folders on the way to a file at "Home/Leases"?"""
-    return bool({p.strip().lower() for p in (path or "").split("/")} & {str(n).strip().lower() for n in names})
+    """Is one of these folders, "Leases" or "Home/Leases", on the way to a file at "Home/Leases/2031"?"""
+    def way(p):
+        return "/%s/" % "/".join(x.strip() for x in str(p or "").lower().split("/"))
+    return any(way(str(n).strip("/ ")) in way(path) for n in names)
 
 
 def helper_dirs():

@@ -70,7 +70,7 @@ def rows(svc, shared=False, exclude=()):
                    (f.get("modifiedTime") or "")[:10], (f.get("createdTime") or "")[:10], f.get("webViewLink"), f.get("description"))
 
 
-def write(path, content_db, found):
+def write(path, content_db, found, exclude=()):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     text = {}
@@ -86,6 +86,9 @@ def write(path, content_db, found):
     db.execute("CREATE INDEX idx_documents_file ON documents(file_id)")
     n = db.executemany("INSERT INTO documents(%s) VALUES(%s)" % (", ".join(COLUMNS), ",".join("?" * len(COLUMNS))),
                        (r + (text.get(r[0]),) for r in found)).rowcount
+    # the search leaves these out as well, also where it reads an index that still has them
+    db.execute("CREATE TABLE excluded (folder TEXT)")
+    db.executemany("INSERT INTO excluded VALUES(?)", [(x,) for x in exclude])
     db.commit()
     db.close()
     os.replace(tmp, path)
@@ -99,7 +102,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     exclude = a.exclude + bower_paths.excluded_folders()
     svc = bower_google.get_service("drive", "v3", [READ_ONLY])
-    n = write(bower_paths.drive_db(), bower_paths.content_db(), rows(svc, a.shared, exclude))
+    n = write(bower_paths.drive_db(), bower_paths.content_db(), rows(svc, a.shared, exclude), exclude)
     print("%d documents listed in %s" % (n, bower_paths.drive_db()))
     return 0
 
